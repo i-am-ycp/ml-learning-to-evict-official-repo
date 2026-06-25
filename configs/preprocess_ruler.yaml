@@ -27,6 +27,12 @@ home_dir: ${oc.env:PROJECT_ROOT}
 remote_dir: s3://[your-bucket-here]
 output_dir: data/gqa_safetensors
 
+# Optional smoke-run controls. Null preserves full-dataset/full-model behavior.
+sample_indices: null
+dataset_revision: null
+store_layers: null
+store_kv_heads: null
+
 device: cuda
 dtype: bf16
 

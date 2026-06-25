@@ -8,6 +8,8 @@ CLI wrapper for agent registry (Typer version)
 """
 
 import logging
+from pathlib import Path
+from typing import Optional
 
 import typer
 
@@ -24,17 +26,36 @@ app = typer.Typer(
 )
 
 
+def _make_registry(
+    bucket: Optional[str], local_agents_root: Optional[Path]
+) -> AgentRegistry:
+    if local_agents_root is not None:
+        return AgentRegistry(local_agents_root=local_agents_root)
+    if bucket is None:
+        typer.echo(
+            "Error: provide either --bucket for S3 validation or --local-agents-root for local validation.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    return AgentRegistry(bucket=bucket)
+
+
 @app.command()
 def list_sweeps(
     group: str = typer.Argument(
         help="Agent group (e.g., 'grouped')",
         default="grouped",
     ),
-    bucket: str = typer.Option(
-        ...,
+    bucket: Optional[str] = typer.Option(
+        None,
         "--bucket",
         "-b",
         help="S3 bucket name (e.g., 'kvcompression')",
+    ),
+    local_agents_root: Optional[Path] = typer.Option(
+        None,
+        "--local-agents-root",
+        help="Local agents root containing group directories (e.g., agents)",
     ),
 ):
     """List all available sweep names for a group.
@@ -49,7 +70,7 @@ def list_sweeps(
         # List sweeps for a custom group
         python agent_registry.py list-sweeps my_custom_group --bucket kvcompression
     """
-    registry = AgentRegistry(bucket=bucket)
+    registry = _make_registry(bucket, local_agents_root)
 
     typer.echo(
         f"🔍 Searching for sweeps in group '{group}' (in base path: '{registry.base_path}')..."
@@ -69,11 +90,16 @@ def list_sweeps(
 def discover(
     sweep_name: str = typer.Argument(help="Sweep name to discover agents for"),
     group: str = typer.Argument("grouped", help="Agent group (e.g., 'grouped')"),
-    bucket: str = typer.Option(
-        ...,
+    bucket: Optional[str] = typer.Option(
+        None,
         "--bucket",
         "-b",
         help="S3 bucket name (e.g., 'kvcompression')",
+    ),
+    local_agents_root: Optional[Path] = typer.Option(
+        None,
+        "--local-agents-root",
+        help="Local agents root containing group directories (e.g., agents)",
     ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Show detailed agent mappings"
@@ -94,7 +120,7 @@ def discover(
         # Discover agents in a custom group
         python agent_registry.py discover my_sweep custom_group --bucket kvcompression
     """
-    registry = AgentRegistry(bucket=bucket)
+    registry = _make_registry(bucket, local_agents_root)
 
     typer.echo(f"🔍 Discovering agents in sweep '{sweep_name}' (group: '{group}')")
 
@@ -132,11 +158,16 @@ def validate_sweep(
         help="Expected total number of agents (always validated if provided)",
     ),
     group: str = typer.Argument("grouped", help="Agent group (e.g., 'grouped')"),
-    bucket: str = typer.Option(
-        ...,
+    bucket: Optional[str] = typer.Option(
+        None,
         "--bucket",
         "-b",
         help="S3 bucket name (e.g., 'kvcompression')",
+    ),
+    local_agents_root: Optional[Path] = typer.Option(
+        None,
+        "--local-agents-root",
+        help="Local agents root containing group directories (e.g., agents)",
     ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Show detailed validation output"
@@ -160,7 +191,7 @@ def validate_sweep(
         # Validate specific combinations
         python agent_registry.py validate-sweep my_sweep --bucket kvcompression -l "10,15" -h "0,1,2,3"
     """
-    registry = AgentRegistry(bucket=bucket)
+    registry = _make_registry(bucket, local_agents_root)
 
     # Parse inputs if provided
     layers = None

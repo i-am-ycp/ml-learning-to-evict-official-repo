@@ -202,9 +202,8 @@ class RLOOTrainingRecipeDistributed(FTRecipeInterface):
         log_rank_zero(logger, "Setting up recipe components...")
 
         if not OmegaConf.select(self._cfg, "remote_dir", default=None):
-            raise ValueError(
-                "Config key 'remote_dir' is required for uploading trained agents. "
-                "Set it to your S3 bucket path (e.g., 's3://ml-learning-to-evict')."
+            log_rank_zero(
+                logger, "Remote storage disabled; keeping training outputs local."
             )
 
         # Phase 1: Resume detection (before any model creation)
@@ -597,6 +596,52 @@ class RLOOTrainingRecipeDistributed(FTRecipeInterface):
             start_step: int = self._resume_step
             last_eval_step: Optional[int] = self._last_eval_step
 
+            if (
+                OmegaConf.select(train_cfg, "eval_at_start", default=False)
+                and start_step == 0
+                and last_eval_step is None
+            ):
+                if self._eval_loader is not None and hasattr(
+                    self._eval_loader.sampler, "set_epoch"
+                ):
+                    self._eval_loader.sampler.set_epoch(0)
+
+                log_rank_zero(logger, "\n--- Evaluating initialization at step 0 ---")
+                self._agent.eval()
+                with torch.no_grad():
+                    self._trainer.evaluate(num_episodes=eval_episodes, metric_step=0)
+                self._agent.train()
+                last_eval_step = 0
+
+                if self._is_rank_zero:
+                    baseline_metric = self._trainer.metrics_manager.get_latest(
+                        save_best_on_metric
+                    )
+                    if baseline_metric is not None:
+                        best_eval_metric_value = baseline_metric
+                        if save_best_model and self.checkpointer:
+                            self.checkpointer.save_best_checkpoint(
+                                step=0,
+                                agent=self._agent,
+                                trainer=self._trainer,
+                                metrics_manager=self._trainer.metrics_manager,
+                                best_eval_metric_value=best_eval_metric_value,
+                                metric_name=save_best_on_metric,
+                                best_model_path=best_model_path,
+                                sampler_state=self._train_loader.sampler.state_dict()
+                                if self._train_loader
+                                else None,
+                            )
+                    baseline_metrics = self._trainer.metrics_manager.format_for_tqdm(
+                        tqdm_eval_metrics
+                    )
+                    log_rank_zero(
+                        logger, f"Step 0 Eval (Aggregated): {baseline_metrics}"
+                    )
+
+                if dist.is_initialized():
+                    dist.barrier()
+
             # Validate training bounds to prevent edge cases
             if start_step >= num_epochs_or_steps:
                 log_rank_zero(
@@ -678,7 +723,8 @@ class RLOOTrainingRecipeDistributed(FTRecipeInterface):
                     self._agent.eval()
                     with torch.no_grad():
                         logged_eval_metrics = self._trainer.evaluate(
-                            num_episodes=eval_episodes
+                            num_episodes=eval_episodes,
+                            metric_step=current_step + 1,
                         )
 
                     self._agent.train()
@@ -861,7 +907,9 @@ class RLOOTrainingRecipeDistributed(FTRecipeInterface):
             logger.info(f"Evaluating best model (episodes={final_eval_episodes})...")
 
             logged_metrics_names = self._trainer.evaluate(
-                num_episodes=final_eval_episodes, metric_prefix="final"
+                num_episodes=final_eval_episodes,
+                metric_prefix="final",
+                metric_step=checkpoint.get("step"),
             )
 
             if dist.is_initialized():
@@ -891,7 +939,7 @@ class RLOOTrainingRecipeDistributed(FTRecipeInterface):
             dist.barrier()
 
         # Fall back to env var if remote_dir not set in config
-        remote_dir = self._cfg.remote_dir
+        remote_dir = OmegaConf.select(self._cfg, "remote_dir", default=None)
         if remote_dir is None:
             bucket = os.environ.get("KVCOMPRESSION_S3_BUCKET")
             if bucket:
@@ -981,8 +1029,7 @@ def launch_training(cfg: DictConfig, cleanup: bool = True) -> MetricsManager:
 @config.parse
 def main(cfg: DictConfig) -> None:
     """Main entry point for the Distributed RLOO Training Recipe."""
-    metrics_manager = launch_training(cfg, cleanup=False)
-    metrics_manager.finalize()
+    launch_training(cfg, cleanup=True)
 
 
 if __name__ == "__main__":

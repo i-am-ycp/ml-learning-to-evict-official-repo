@@ -4,6 +4,7 @@
 #
 
 import logging
+from typing import Optional, Sequence
 
 import torch
 from datasets import load_dataset
@@ -23,12 +24,29 @@ def _add_row_id(example, idx):
 
 
 class KVPressPreprocessingDataset(torch.utils.data.Dataset):
-    def __init__(self, dataset_name: str, data_dir: str, tokenizer, max_context_length):
+    def __init__(
+        self,
+        dataset_name: str,
+        data_dir: str,
+        tokenizer,
+        max_context_length,
+        sample_indices: Optional[Sequence[int]] = None,
+        dataset_revision: Optional[str] = None,
+    ):
         super().__init__()
         self.dataset_name = dataset_name
         self.data_dir = data_dir
-        self.hf_dataset = load_dataset(dataset_name, data_dir=data_dir, split="test")
+        self.hf_dataset = load_dataset(
+            dataset_name,
+            data_dir=data_dir,
+            split="test",
+            revision=dataset_revision,
+        )
         self.hf_dataset = self.hf_dataset.map(_add_row_id, with_indices=True)
+        if sample_indices is not None:
+            self.hf_dataset = self.hf_dataset.select(
+                [int(index) for index in sample_indices]
+            )
 
         self.tokenizer: Qwen2_5Tokenizer = tokenizer
         self.max_context_length = max_context_length

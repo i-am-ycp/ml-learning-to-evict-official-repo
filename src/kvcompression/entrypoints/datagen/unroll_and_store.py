@@ -57,6 +57,8 @@ class InferenceRecipe:
                 data_dir=cfg.data_dir,
                 tokenizer=self._tokenizer,
                 max_context_length=self._model.max_seq_len,
+                sample_indices=cfg.get("sample_indices", None),
+                dataset_revision=cfg.get("dataset_revision", None),
             )
         else:
             self._ds = config.instantiate(
@@ -178,13 +180,17 @@ class InferenceRecipe:
 
                 self._model(generated_tokens, input_pos=input_pos, mask=masks)
 
+            remote_sample_dir_path = None
+            if cfg.get("remote_dir", None):
+                remote_sample_dir_path = f"{cfg.remote_dir}/{sample_outputpath}"
+
             executor.submit(
                 self.save_generation,
                 generated_tokens.cpu(),
                 prompt_tokens.numel(),
                 sample_idx,
                 local_sample_dir_path=Path(cfg.home_dir) / sample_outputpath,
-                remote_sample_dir_path=f"{cfg.remote_dir}/{sample_outputpath}",
+                remote_sample_dir_path=remote_sample_dir_path,
             )
 
         executor.shutdown(wait=True)
@@ -229,12 +235,14 @@ class InferenceRecipe:
                 local_sample_dir_path / "context_len.safetensors",
             )
 
-        upload_successful = upload_directory(
-            local_sample_dir_path, remote_sample_dir_path
-        )
+        upload_successful = False
+        if remote_sample_dir_path is not None:
+            upload_successful = upload_directory(
+                local_sample_dir_path, remote_sample_dir_path
+            )
         if upload_successful:
             shutil.rmtree(local_sample_dir_path)
-        else:
+        elif remote_sample_dir_path is not None:
             logger.warning(
                 f"Upload failed or was skipped for '{local_sample_dir_path}'. "
                 "Local directory will NOT be deleted."

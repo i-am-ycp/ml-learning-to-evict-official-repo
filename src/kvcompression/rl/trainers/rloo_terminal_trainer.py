@@ -529,7 +529,10 @@ class RLOOTerminalTrainer:
 
     @torch.no_grad()
     def evaluate(
-        self, num_episodes: Optional[int] = None, metric_prefix: str = "eval"
+        self,
+        num_episodes: Optional[int] = None,
+        metric_prefix: str = "eval",
+        metric_step: Optional[int] = None,
     ) -> Dict[str, float]:
         """Evaluate agent performance in batches, using vectorized info processing."""
         self.ema_agent.eval()
@@ -701,7 +704,9 @@ class RLOOTerminalTrainer:
         if self.metrics_manager.is_rank_zero:
             self.metrics_manager.add(
                 f"{metric_prefix}_at_step",
-                self.metrics_manager.step_counter,
+                self.metrics_manager.step_counter
+                if metric_step is None
+                else metric_step,
                 distribute_average=False,
             )
 

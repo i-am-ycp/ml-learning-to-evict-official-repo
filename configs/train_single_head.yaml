@@ -165,6 +165,7 @@ trainer:
 training:
   num_epochs_or_steps: 4_000
   eval_interval: 200
+  eval_at_start: False
   eval_episodes: null
   save_best_model: True
   storage_dir: ${storage_dir}

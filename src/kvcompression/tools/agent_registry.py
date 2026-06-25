@@ -11,7 +11,7 @@ Core functionality for discovering and validating agents from sweep-based traini
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 from kvcompression.utils.s3_utils import get_s3_filesystem, ls_remote_folder
 
@@ -21,16 +21,46 @@ logger = logging.getLogger(__name__)
 class AgentRegistry:
     """Registry for discovering and validating orchestrated agents."""
 
-    def __init__(self, bucket: str):
+    def __init__(
+        self,
+        bucket: Optional[str] = None,
+        local_agents_root: Optional[Union[str, Path]] = None,
+    ):
         """
         Args:
             bucket: S3 bucket name (e.g., 'kvcompression' or 'ml-learning-to-evict')
+            local_agents_root: Local agents root containing group directories.
         """
-        self.base_path = f"{bucket}/agents"
-        self.fs = get_s3_filesystem()
+        if local_agents_root is None and bucket is None:
+            raise ValueError("Either bucket or local_agents_root must be provided")
+
+        self.local_agents_root = (
+            Path(local_agents_root) if local_agents_root is not None else None
+        )
+        if self.local_agents_root is not None:
+            self.base_path = str(self.local_agents_root)
+            self.fs = None
+        else:
+            self.base_path = f"{bucket}/agents"
+            self.fs = get_s3_filesystem()
+
+    @property
+    def is_local(self) -> bool:
+        return self.local_agents_root is not None
+
+    def _local_path(self, *parts: str) -> Path:
+        if self.local_agents_root is None:
+            raise RuntimeError("Local path requested for remote registry")
+        return self.local_agents_root.joinpath(*parts)
 
     def list_sweeps(self, group: str) -> List[str]:
         """List all available sweep names for a group."""
+        if self.is_local:
+            group_path = self._local_path(group)
+            if not group_path.exists():
+                return []
+            return sorted(path.name for path in group_path.iterdir() if path.is_dir())
+
         group_path = f"{self.base_path}/{group}/"
         try:
             items = ls_remote_folder(group_path, self.fs)
@@ -48,6 +78,24 @@ class AgentRegistry:
         strict_unique: bool = True,
     ) -> str:
         """Find unique agent in (group, sweep_name, layer, head) directory."""
+        if self.is_local:
+            local_path = self._local_path(
+                group,
+                sweep_name,
+                f"layer_{layer:06d}",
+                f"kv_head_{head:03d}",
+            )
+            if not local_path.exists():
+                raise FileNotFoundError(f"No directory found at {local_path}")
+            agent_dirs = [
+                path.name
+                for path in local_path.iterdir()
+                if path.is_dir() and path.name != "figures"
+            ]
+            return self._select_agent_dir(
+                agent_dirs, layer, head, local_path, strict_unique
+            )
+
         remote_path = f"{self.base_path}/{group}/{sweep_name}/layer_{layer:06d}/kv_head_{head:03d}/"
 
         try:
@@ -62,8 +110,18 @@ class AgentRegistry:
             if item.endswith("/") and not item.endswith("figures/")
         ]
 
+        return self._select_agent_dir(agent_dirs, layer, head, remote_path, strict_unique)
+
+    def _select_agent_dir(
+        self,
+        agent_dirs: List[str],
+        layer: int,
+        head: int,
+        parent_path: Union[str, Path],
+        strict_unique: bool = True,
+    ) -> str:
         if not agent_dirs:
-            raise FileNotFoundError(f"No agent found in {remote_path}")
+            raise FileNotFoundError(f"No agent found in {parent_path}")
 
         if len(agent_dirs) > 1:
             if strict_unique:
@@ -75,7 +133,7 @@ class AgentRegistry:
             agent_dirs.sort()
             latest_agent = agent_dirs[-1]
             logger.warning(
-                f"Multiple agents in {remote_path}: {agent_dirs}. Using latest: {latest_agent}"
+                f"Multiple agents in {parent_path}: {agent_dirs}. Using latest: {latest_agent}"
             )
             return latest_agent
 
@@ -93,6 +151,20 @@ class AgentRegistry:
 
         Returns the relative checkpoint filename (e.g., 'best_ckpt.pth' or 'checkpoints/4000.pth').
         """
+        if self.is_local:
+            agent_path = self._local_path(
+                group, sweep_name, layer_folder, head_folder, agent_id
+            )
+            best_ckpt = agent_path / "best_ckpt.pth"
+            if best_ckpt.exists():
+                return "best_ckpt.pth"
+
+            resume = self._find_latest_resume_checkpoint_local(agent_path)
+            if resume:
+                return resume
+
+            raise FileNotFoundError(f"No checkpoint found for agent at {agent_path}")
+
         agent_path = f"{self.base_path}/{group}/{sweep_name}/{layer_folder}/{head_folder}/{agent_id}"
         best_ckpt = f"{agent_path}/best_ckpt.pth"
 
@@ -108,6 +180,18 @@ class AgentRegistry:
             return resume  # relative path like "checkpoints/4000.pth"
 
         raise FileNotFoundError(f"No checkpoint found for agent at {agent_path}")
+
+    def _find_latest_resume_checkpoint_local(self, agent_path: Path) -> Optional[str]:
+        checkpoints_path = agent_path / "checkpoints"
+        if not checkpoints_path.exists():
+            return None
+
+        resume_checkpoints = list(checkpoints_path.glob("*.pth"))
+        if not resume_checkpoints:
+            return None
+
+        resume_checkpoints.sort(key=lambda path: int(path.stem))
+        return f"checkpoints/{resume_checkpoints[-1].name}"
 
     def _find_latest_resume_checkpoint_remote(self, agent_path: str) -> Optional[str]:
         """Find the latest resume checkpoint in the checkpoints/ directory.
@@ -161,6 +245,9 @@ class AgentRegistry:
         Returns:
             Dict mapping (layer_folder, head_folder) tuples to agent_ids for all found agents
         """
+        if self.is_local:
+            return self._discover_all_agents_local(group, sweep_name, strict_unique)
+
         sweep_path = f"{self.base_path}/{group}/{sweep_name}/"
 
         try:
@@ -225,6 +312,52 @@ class AgentRegistry:
             latest_agent = agent_ids[-1]
 
             # Validate that the agent has a checkpoint using original folder names
+            if self.validate_agent_checkpoint(
+                group, sweep_name, layer_folder, head_folder, latest_agent
+            ):
+                agents[(layer_folder, head_folder)] = latest_agent
+            else:
+                logger.warning(
+                    f"Agent {latest_agent} for {layer_folder}/{head_folder} has no valid checkpoint"
+                )
+
+        return agents
+
+    def _discover_all_agents_local(
+        self, group: str, sweep_name: str, strict_unique: bool = True
+    ) -> Dict[Tuple[str, str], str]:
+        sweep_path = self._local_path(group, sweep_name)
+        if not sweep_path.exists():
+            logger.error(f"Cannot access sweep path {sweep_path}")
+            return {}
+
+        layer_head_agents = {}
+        for layer_path in sorted(sweep_path.glob("layer_*")):
+            if not layer_path.is_dir():
+                continue
+            for head_path in sorted(layer_path.glob("kv_head_*")):
+                if not head_path.is_dir():
+                    continue
+                agent_ids = [
+                    path.name
+                    for path in head_path.iterdir()
+                    if path.is_dir() and path.name != "figures"
+                ]
+                if agent_ids:
+                    layer_head_agents[(layer_path.name, head_path.name)] = agent_ids
+
+        agents = {}
+        for (layer_folder, head_folder), agent_ids in layer_head_agents.items():
+            if strict_unique and len(agent_ids) > 1:
+                layer_num = int(layer_folder.split("_")[-1])
+                head_num = int(head_folder.split("_")[-1])
+                raise ValueError(
+                    f"Multiple agents found for layer {layer_num}, head {head_num}: {agent_ids}. "
+                    f"Only one agent per (layer, head) combination is allowed in strict mode."
+                )
+
+            agent_ids.sort()
+            latest_agent = agent_ids[-1]
             if self.validate_agent_checkpoint(
                 group, sweep_name, layer_folder, head_folder, latest_agent
             ):

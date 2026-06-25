@@ -38,6 +38,14 @@ class ExtractAttentionTensors:
         self.sample_idx = sample_idx
         self.output_path = output_path
         self.output_path.mkdir(exist_ok=True, parents=True)
+        configured_layers = cfg.get("store_layers", None)
+        configured_heads = cfg.get("store_kv_heads", None)
+        self.store_layers = (
+            None if configured_layers is None else {int(i) for i in configured_layers}
+        )
+        self.store_kv_heads = (
+            None if configured_heads is None else {int(i) for i in configured_heads}
+        )
 
     def __enter__(self):
         if self.disable_kv_caching:
@@ -100,7 +108,8 @@ class ExtractAttentionTensors:
             # K/V are expanded to match Q - extract unique KV heads
             kv_indices = list(range(0, num_heads, heads_per_group))
 
-            for kv_head_idx in range(num_kv_heads):
+            kv_head_indices = self._kv_head_indices(num_kv_heads)
+            for kv_head_idx in kv_head_indices:
                 kv_head_path = save_path / f"kv_head_{kv_head_idx:03d}"
                 kv_head_path.mkdir(exist_ok=True, parents=True)
 
@@ -124,7 +133,8 @@ class ExtractAttentionTensors:
                 f"Expected {num_kv_heads} KV heads, got {v.shape[0]}"
             )
 
-            for kv_head_idx in range(num_kv_heads):
+            kv_head_indices = self._kv_head_indices(num_kv_heads)
+            for kv_head_idx in kv_head_indices:
                 kv_head_path = save_path / f"kv_head_{kv_head_idx:03d}"
                 kv_head_path.mkdir(exist_ok=True, parents=True)
 
@@ -143,6 +153,9 @@ class ExtractAttentionTensors:
     def store_attention_tensors(
         self, module: nn.Module, args, kwargs, outputs, layer_idx: int
     ):
+        if self.store_layers is not None and layer_idx not in self.store_layers:
+            return
+
         x, y = args
         assert torch.allclose(x, y)
         assert module.forward_dropout_p == 0
@@ -165,3 +178,16 @@ class ExtractAttentionTensors:
             k=k,
             v=v,
         )
+
+    def _kv_head_indices(self, num_kv_heads: int):
+        if self.store_kv_heads is None:
+            return range(num_kv_heads)
+
+        invalid = sorted(
+            head for head in self.store_kv_heads if head < 0 or head >= num_kv_heads
+        )
+        if invalid:
+            raise ValueError(
+                f"Configured KV heads {invalid} are outside [0, {num_kv_heads})"
+            )
+        return sorted(self.store_kv_heads)

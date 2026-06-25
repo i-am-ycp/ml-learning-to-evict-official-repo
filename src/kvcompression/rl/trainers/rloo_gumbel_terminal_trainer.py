@@ -167,7 +167,10 @@ class RLOOGumbelTrainer(RLOOTerminalTrainer):
 
     @torch.no_grad()
     def evaluate(
-        self, num_episodes: int | None = None, metric_prefix: str = "eval"
+        self,
+        num_episodes: int | None = None,
+        metric_prefix: str = "eval",
+        metric_step: int | None = None,
     ) -> list[str]:
         """
         Evaluate agent performance using a vectorized, one-shot trajectory generation.
@@ -293,7 +296,9 @@ class RLOOGumbelTrainer(RLOOTerminalTrainer):
         if self.metrics_manager.is_rank_zero:
             self.metrics_manager.add(
                 f"{metric_prefix}_at_step",
-                self.metrics_manager.step_counter,
+                self.metrics_manager.step_counter
+                if metric_step is None
+                else metric_step,
                 distribute_average=False,
             )
 
