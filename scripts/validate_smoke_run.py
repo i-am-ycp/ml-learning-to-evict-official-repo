@@ -294,7 +294,7 @@ def training_report(
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-path", type=Path, required=True)
+    parser.add_argument("--data-path", type=Path)
     parser.add_argument("--checkpoint-root", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--layer", type=int, default=12)
@@ -303,6 +303,7 @@ def main():
     parser.add_argument("--heads")
     parser.add_argument("--all-heads", action="store_true")
     parser.add_argument("--skip-finite-check", action="store_true")
+    parser.add_argument("--skip-trace-validation", action="store_true")
     parser.add_argument("--start-epoch", type=int)
     parser.add_argument("--end-epoch", type=int)
     args = parser.parse_args()
@@ -314,12 +315,23 @@ def main():
         layers = [args.layer]
         heads = [args.head]
 
-    traces = validate_traces(
-        args.data_path,
-        layers=layers,
-        heads=heads,
-        check_finite=not args.skip_finite_check,
-    )
+    if args.skip_trace_validation:
+        traces = {
+            "passed": True,
+            "skipped": True,
+            "reason": "Trace validation skipped by --skip-trace-validation.",
+            "layers": layers,
+            "heads": heads,
+        }
+    else:
+        if args.data_path is None:
+            parser.error("--data-path is required unless --skip-trace-validation is set")
+        traces = validate_traces(
+            args.data_path,
+            layers=layers,
+            heads=heads,
+            check_finite=not args.skip_finite_check,
+        )
     generated_at = int(time.time())
     completed_at = args.end_epoch or generated_at
     report = {

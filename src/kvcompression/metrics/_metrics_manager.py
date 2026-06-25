@@ -34,6 +34,7 @@ class MetricsManager:
         wandb_run_id: Optional[str] = None,
         initial_metrics_history: Optional[Dict[str, List[float]]] = None,
         initial_step_counter: int = 0,
+        initial_run_path: Optional[Path] = None,
     ):
         """
         Initialize the metrics manager.
@@ -47,6 +48,7 @@ class MetricsManager:
             wandb_run_id: Existing run ID to resume (enables run resumption).
             initial_metrics_history: Pre-existing metrics to restore from checkpoint.
             initial_step_counter: Starting step count (for checkpoint resumption).
+            initial_run_path: Existing run directory to keep writing to when resuming.
         """
         self.metrics: Dict[str, List[float]] = initial_metrics_history or {}
         self.metric_groups: Dict[str, List[str]] = {}
@@ -56,13 +58,18 @@ class MetricsManager:
         self.wandb_name = wandb_name
         self.wandb_run_id = wandb_run_id
 
-        self._run_path: Optional[Path] = None
+        self._run_path: Optional[Path] = (
+            Path(initial_run_path) if initial_run_path is not None else None
+        )
 
         # Distributed setup
         self.is_distributed = dist.is_available() and dist.is_initialized()
         self.rank = dist.get_rank() if self.is_distributed else 0
         self.world_size = dist.get_world_size() if self.is_distributed else 1
         self.is_rank_zero = self.rank == 0
+
+        if self._run_path is not None and self.is_rank_zero:
+            self._run_path.mkdir(exist_ok=True, parents=True)
 
         if self._use_wandb and self.is_rank_zero:
             try:

@@ -92,6 +92,17 @@ class TrainingCheckpointer:
             config, "resume.max_checkpoints_to_keep", default=3
         )
         self.resume_enabled = OmegaConf.select(config, "resume.enabled", default=True)
+        self.auto_resume = OmegaConf.select(config, "resume.auto_resume", default=False)
+        self.resume_checkpoint_path = None
+        self.resume_run_dir = None
+
+    def set_resume_checkpoint_path(self, checkpoint_path: Path) -> None:
+        """Record the selected resume checkpoint and its run directory."""
+        self.resume_checkpoint_path = Path(checkpoint_path)
+        if self.resume_checkpoint_path.parent.name == self.DIR_NAME:
+            self.resume_run_dir = self.resume_checkpoint_path.parent.parent
+        else:
+            self.resume_run_dir = self.resume_checkpoint_path.parent
 
     def _get_local_checkpoint_dir(self, metrics_manager: MetricsManager) -> Path:
         """Get run-specific local checkpoint directory."""
@@ -131,9 +142,38 @@ class TrainingCheckpointer:
         if not self.is_rank_zero or not self.resume_enabled:
             return None
 
-        # No automatic resume from local storage - users can specify checkpoint path
-        # in config if they want to resume from a specific checkpoint
-        logger.info("No automatic resume checkpoint found. Starting fresh training.")
+        explicit_path = OmegaConf.select(
+            self.config, "resume.checkpoint_path", default=None
+        )
+        if explicit_path:
+            checkpoint_path = Path(explicit_path).expanduser()
+            self.set_resume_checkpoint_path(checkpoint_path)
+            logger.info(f"Using explicit resume checkpoint: {checkpoint_path}")
+            return checkpoint_path
+
+        if self.auto_resume:
+            candidates = []
+            for checkpoint_file in self.storage_dir.glob(
+                f"*/{self.DIR_NAME}/{self.FILE_MATCH}"
+            ):
+                try:
+                    candidates.append(
+                        (
+                            int(checkpoint_file.stem),
+                            checkpoint_file.stat().st_mtime_ns,
+                            checkpoint_file,
+                        )
+                    )
+                except ValueError:
+                    continue
+
+            if candidates:
+                _, _, checkpoint_path = max(candidates)
+                self.set_resume_checkpoint_path(checkpoint_path)
+                logger.info(f"Auto-resuming from local checkpoint: {checkpoint_path}")
+                return checkpoint_path
+
+        logger.info("No resume checkpoint found. Starting fresh training.")
         return None
 
     def restore_best_checkpoint_if_exists(

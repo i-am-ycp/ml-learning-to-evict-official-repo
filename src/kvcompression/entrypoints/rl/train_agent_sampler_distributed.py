@@ -274,6 +274,8 @@ class RLOOTrainingRecipeDistributed(FTRecipeInterface):
         # Only rank 0 checks for resume, then broadcast the decision
         checkpoint_path = self.checkpointer.check_for_resume()
         checkpoint_path = self.checkpointer.broadcast_checkpoint_path(checkpoint_path)
+        if checkpoint_path:
+            self.checkpointer.set_resume_checkpoint_path(Path(checkpoint_path))
 
         if not checkpoint_path:
             log_rank_zero(
@@ -484,6 +486,9 @@ class RLOOTrainingRecipeDistributed(FTRecipeInterface):
             initial_step_counter=resume_info.step_counter
             if resume_info.resume_success
             else 0,
+            initial_run_path=self.checkpointer.resume_run_dir
+            if resume_info.resume_success and self.checkpointer
+            else None,
         )
 
         # Set up profiler before trainer instantiation
